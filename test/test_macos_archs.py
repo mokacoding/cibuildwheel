@@ -203,6 +203,54 @@ def test_universal2_testing_on_arm64(build_frontend_env, tmp_path, capfd):
     assert set(actual_wheels) == set(expected_wheels)
 
 
+def test_before_build_arch_consistency(tmp_path, capfd):
+    """before-build should run under the target arch, same as before-test and test-command.
+
+    On arm64, when building x86_64 wheels, before-test and test-command are
+    wrapped with `arch -x86_64` (Rosetta), but before-build is not. This means
+    a `pip install` in before-build silently installs arm64 packages.
+
+    See https://github.com/pypa/cibuildwheel/issues/2592
+    """
+    if utils.get_platform() != "macos":
+        pytest.skip("this test is only relevant to macos")
+    if platform.machine() != "arm64":
+        pytest.skip("this test is only relevant when cross-building x86_64 on arm64")
+
+    project_dir = tmp_path / "project"
+    basic_project.generate(project_dir)
+
+    check_arch = (
+        '''python -c "import platform; print('arch:' + platform.machine())"'''
+    )
+
+    actual_wheels = utils.cibuildwheel_run(
+        project_dir,
+        add_env={
+            "CIBW_ARCHS": "x86_64",
+            "CIBW_BEFORE_BUILD": check_arch,
+            "CIBW_BEFORE_TEST": check_arch,
+            "CIBW_TEST_COMMAND": check_arch,
+        },
+        single_python=True,
+    )
+
+    captured = capfd.readouterr()
+
+    # All three hooks should run under the target architecture (x86_64).
+    # Count occurrences to verify consistency across all hooks.
+    arch_lines = [
+        line for line in captured.out.splitlines() if line.strip().startswith("arch:")
+    ]
+    assert all(
+        "x86_64" in line for line in arch_lines
+    ), f"Expected all hooks to run as x86_64, got: {arch_lines}"
+    assert "arch:arm64" not in captured.out
+
+    expected_wheels = utils.expected_wheels("spam", "0.1.0", machine_arch="x86_64")
+    assert set(actual_wheels) == set(expected_wheels)
+
+
 def test_cp38_arm64_testing(tmp_path, capfd, request):
     if utils.get_platform() != "macos":
         pytest.skip("this test is only relevant to macos")
